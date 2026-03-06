@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8"/>
+  <title>🚕 Simulateur Taximan — TaxiTanger</title>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', sans-serif; background: #1a1a2e; color: #fff; padding: 24px; }
+    h1 { color: #F5C518; font-size: 22px; margin-bottom: 6px; }
+    .sub { color: #888; font-size: 13px; margin-bottom: 24px; }
+
+    .card { background: #16213e; border-radius: 14px; padding: 20px; margin-bottom: 16px; border: 1px solid #2a2a4a; }
+    .card h2 { font-size: 15px; color: #F5C518; margin-bottom: 14px; }
+
+    .status { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: #ef4444; flex-shrink: 0; }
+    .dot.online { background: #22c55e; animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+    .status-text { font-size: 14px; font-weight: 700; }
+
+    .btn { padding: 12px 24px; border: none; border-radius: 10px; font-size: 14px; font-weight: 800; cursor: pointer; transition: opacity .2s; }
+    .btn:hover { opacity: 0.85; }
+    .btn-green  { background: #22c55e; color: #fff; }
+    .btn-red    { background: #ef4444; color: #fff; }
+    .btn-yellow { background: #F5C518; color: #1a1a2e; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .request { background: #0f3460; border-radius: 12px; padding: 16px; margin-bottom: 12px; border: 2px solid #F5C518; }
+    .req-title { font-size: 16px; font-weight: 800; color: #F5C518; margin-bottom: 8px; }
+    .req-row   { font-size: 13px; color: #ccc; margin-bottom: 4px; }
+    .req-row span { color: #fff; font-weight: 600; }
+    .req-actions { margin-top: 12px; display: flex; gap: 10px; }
+
+    .log { background: #0a0a1a; border-radius: 10px; padding: 14px; font-size: 12px; color: #4ade80; font-family: monospace; max-height: 180px; overflow-y: auto; }
+    .log .line { margin-bottom: 4px; }
+    .log .err  { color: #f87171; }
+    .log .warn { color: #fbbf24; }
+
+    .no-req { text-align: center; color: #555; padding: 24px; font-size: 14px; }
+
+    #posInput { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    #posInput input { background: #0a0a1a; border: 1px solid #333; color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 13px; width: 140px; }
+    #posInput label { font-size: 12px; color: #888; }
+  </style>
+</head>
+<body>
+
+<h1>🚕 Simulateur Taximan</h1>
+<p class="sub">Simule un chauffeur de taxi pour tester TaxiTanger</p>
+
+<!-- Connexion -->
+<div class="card">
+  <h2>📡 Connexion & Position</h2>
+  <div class="status">
+    <div class="dot" id="dot"></div>
+    <span class="status-text" id="statusText">Hors ligne</span>
+  </div>
+  <div id="posInput" style="margin-bottom:14px">
+    <div>
+      <label>Latitude</label>
+      <input id="lat" type="number" step="0.0001" value="35.7595"/>
+    </div>
+    <div>
+      <label>Longitude</label>
+      <input id="lng" type="number" step="0.0001" value="-5.8340"/>
+    </div>
+  </div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <button class="btn btn-green" id="btnOnline" onclick="goOnline()">🟢 Passer En Service</button>
+    <button class="btn btn-red"   id="btnOffline" onclick="goOffline()" disabled>🔴 Passer Hors Service</button>
+  </div>
+</div>
+
+<!-- Demandes -->
+<div class="card">
+  <h2>📋 Demandes clients (<span id="reqCount">0</span>)</h2>
+  <div id="requests"><div class="no-req">En attente de demandes…</div></div>
+</div>
+
+<!-- Log -->
+<div class="card">
+  <h2>📜 Journal</h2>
+  <div class="log" id="log"></div>
+</div>
+
+<script>
+  const BACKEND = 'http://localhost:3001';
+  const DRIVER = { id: 9999, name: 'SimTaximan', phone: '+212600000000', role: 'driver' };
+
+  let socket = null;
+  let requests = {};
+
+  function log(msg, type = '') {
+    const el = document.getElementById('log');
+    const line = document.createElement('div');
+    line.className = 'line ' + type;
+    line.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+    el.prepend(line);
+  }
+
+  function connect() {
+    socket = io(BACKEND);
+    socket.on('connect', () => {
+      log('Connecté au backend ✓', '');
+      socket.emit('identify', { userId: DRIVER.id, role: DRIVER.role });
+    });
+    socket.on('disconnect', () => {
+      log('Déconnecté — reconnexion automatique…', 'err');
+      setOfflineUI();
+    });
+    socket.on('reconnect', () => {
+      log('Reconnecté ✓ — repassage En Service automatique');
+      socket.emit('identify', { userId: DRIVER.id, role: DRIVER.role });
+      const lat = parseFloat(document.getElementById('lat').value);
+      const lng = parseFloat(document.getElementById('lng').value);
+      socket.emit('driver:online', { lat, lng, heading: 0 });
+      document.getElementById('dot').classList.add('online');
+      document.getElementById('statusText').textContent = 'En service';
+      document.getElementById('btnOnline').disabled = true;
+      document.getElementById('btnOffline').disabled = false;
+    });
+    socket.on('connect_error', (e) => log('Erreur connexion: ' + e.message, 'err'));
+
+    // Nouvelle demande
+    socket.on('requests:new', (req) => {
+      log('🚨 Nouvelle demande de ' + req.clientName, 'warn');
+      requests[req.id] = req;
+      renderRequests();
+    });
+
+    // Demandes proches (au démarrage en service)
+    socket.on('requests:nearby', (list) => {
+      log('📍 ' + list.length + ' demande(s) proche(s) trouvée(s)', 'warn');
+      list.forEach(r => { requests[r.id] = r; });
+      renderRequests();
+    });
+
+    // Demande prise par un autre
+    socket.on('requests:taken', ({ requestId }) => {
+      if (requests[requestId]) {
+        log('Demande #' + requestId + ' prise par un autre driver');
+        delete requests[requestId];
+        renderRequests();
+      }
+    });
+
+    // Confirmation accept
+    socket.on('accept:ok', ({ requestId }) => {
+      log('✅ Course #' + requestId + ' acceptée avec succès !', '');
+      delete requests[requestId];
+      renderRequests();
+    });
+
+    socket.on('accept:error', ({ message }) => log('❌ Erreur accept: ' + message, 'err'));
+  }
+
+  function goOnline() {
+    const lat = parseFloat(document.getElementById('lat').value);
+    const lng = parseFloat(document.getElementById('lng').value);
+    if (!socket || !socket.connected) {
+      connect();
+      socket.once('connect', () => {
+        socket.emit('driver:online', { lat, lng, heading: 0 });
+        log('🟢 En service à (' + lat.toFixed(4) + ', ' + lng.toFixed(4) + ')');
+        document.getElementById('dot').classList.add('online');
+        document.getElementById('statusText').textContent = 'En service';
+        document.getElementById('btnOnline').disabled = true;
+        document.getElementById('btnOffline').disabled = false;
+      });
+    } else {
+      socket.emit('driver:online', { lat, lng, heading: 0 });
+      log('🟢 En service à (' + lat.toFixed(4) + ', ' + lng.toFixed(4) + ')');
+      document.getElementById('dot').classList.add('online');
+      document.getElementById('statusText').textContent = 'En service';
+      document.getElementById('btnOnline').disabled = true;
+      document.getElementById('btnOffline').disabled = false;
+    }
+  }
+
+  function goOffline() {
+    if (socket) socket.emit('driver:offline');
+    log('🔴 Hors service');
+    setOfflineUI();
+  }
+
+  function setOfflineUI() {
+    document.getElementById('dot').classList.remove('online');
+    document.getElementById('statusText').textContent = 'Hors ligne';
+    document.getElementById('btnOnline').disabled = false;
+    document.getElementById('btnOffline').disabled = true;
+  }
+
+  function acceptRequest(id) {
+    if (!socket || !socket.connected) {
+      log('⚠️ Déconnecté ! Recliquez "Passer En Service" puis réessayez.', 'warn');
+      alert('Non connecté ! Cliquez "Passer En Service" d\'abord.');
+      return;
+    }
+    log('⏳ Acceptation de la demande #' + id + '…');
+    const btn = document.getElementById('btn-' + id);
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ En cours…'; }
+    socket.emit('driver:accept', { requestId: id });
+  }
+
+  function renderRequests() {
+    const list = Object.values(requests);
+    document.getElementById('reqCount').textContent = list.length;
+    const container = document.getElementById('requests');
+    if (!list.length) {
+      container.innerHTML = '<div class="no-req">Aucune demande pour l\'instant…</div>';
+      return;
+    }
+    container.innerHTML = list.map(r => `
+      <div class="request">
+        <div class="req-title">👤 ${r.clientName} <span style="font-size:12px;color:#aaa">${r.clientPhone}</span></div>
+        <div class="req-row">📍 Départ : <span>${r.origin.lat.toFixed(5)}, ${r.origin.lng.toFixed(5)}</span></div>
+        <div class="req-row">🏁 Destination : <span>${r.destAddress || (r.dest.lat.toFixed(5) + ', ' + r.dest.lng.toFixed(5))}</span></div>
+        <div class="req-actions">
+          <button class="btn btn-yellow" id="btn-${r.id}" onclick="acceptRequest(${r.id})">✅ Accepter la course</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  // Auto-connexion au chargement
+  connect();
+  log('Simulateur prêt. Cliquez "En Service" pour recevoir les demandes.');
+</script>
+</body>
+</html>

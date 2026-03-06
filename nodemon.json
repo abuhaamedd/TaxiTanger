@@ -1,0 +1,5 @@
+{
+  "watch": ["src"],
+  "ignore": ["public", "data"],
+  "ext": "js,json"
+}
